@@ -3,6 +3,7 @@
 
 const NAME_KEY = 'chatName'
 const SENS_KEY = 'camSens'
+const SKIN_KEY = 'skinId'
 
 export function loadName() {
   try {
@@ -33,4 +34,13 @@ export function saveSens(v) {
   const clamped = Math.min(2.5, Math.max(0.3, Number(v) || 1))
   try { localStorage.setItem(SENS_KEY, String(clamped)) } catch { /* игнор */ }
   return clamped
+}
+
+// Выбранный скин персонажа
+export function loadSkin() {
+  try { return localStorage.getItem(SKIN_KEY) || 'classic' } catch { return 'classic' }
+}
+export function saveSkin(id) {
+  try { localStorage.setItem(SKIN_KEY, id) } catch { /* игнор */ }
+  return id
 }

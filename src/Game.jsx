@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { CITY_MODELS, buildCity, cellToWorld, TILE, GN } from './world.js'
+import { preloadSkin, makeCharacter, makeNameTag } from './characters.js'
+import { startNet } from './net.js'
 import TouchControls from './TouchControls.jsx'
 import Chat from './Chat.jsx'
-import { loadSens } from './settings.js'
+import { loadSens, loadSkin, loadName } from './settings.js'
 
 const WALK_SPEED = 3.0
 const RUN_SPEED = 7.0
@@ -17,14 +18,6 @@ const BALL_R = 0.35
 const isTouchDevice =
   typeof window !== 'undefined' &&
   ('ontouchstart' in window || navigator.maxTouchPoints > 0)
-
-// Убираем смещение корня, чтобы анимация проигрывалась «на месте»
-function stripRootMotion(clip) {
-  clip.tracks = clip.tracks.filter(
-    (t) => !(t.name.endsWith('.position') && t.name.toLowerCase().includes('hips'))
-  )
-  return clip
-}
 
 export default function Game({ onExit, spectator = false }) {
   const mountRef = useRef(null)
@@ -122,13 +115,13 @@ export default function Game({ onExit, spectator = false }) {
       if (!inCar) {
         if (player.pos.distanceTo(car.pos) < 5) {
           inCar = true; car.speed = 0
-          if (model) model.visible = false
+          if (char) char.root.visible = false
         }
       } else {
         inCar = false
         race.active = false
         highlightFlag(-1)
-        if (model) model.visible = true
+        if (char) char.root.visible = true
         const rightV = new THREE.Vector3(Math.cos(car.heading), 0, -Math.sin(car.heading))
         player.pos.copy(car.pos).addScaledVector(rightV, car.halfW + 1.2)
         player.pos.y = 0; phys.vy = 0; phys.grounded = true
@@ -138,12 +131,12 @@ export default function Game({ onExit, spectator = false }) {
     const doJump = () => {
       if (phys.grounded && !inCar) {
         phys.vy = JUMP_SPEED; phys.grounded = false
-        if (actions.jump) { actions.jump.reset(); fade('jump') }
+        char?.play('jump', true)
       }
     }
     const doKick = () => {
       if (inCar || kick.playing > 0) return
-      if (actions.kick) { actions.kick.reset(); fade('kick') }
+      char?.play('kick', true)
       kick.playing = 0.9; kick.t = 0.32; kick.armed = true
     }
 
@@ -218,27 +211,70 @@ export default function Game({ onExit, spectator = false }) {
       dom.addEventListener('touchend', onTouchEnd, { passive: true })
     }
 
-    // ---------- Анимации персонажа ----------
-    const mixerRef = { current: null }
-    const actions = {}
-    let current = null
-    let model = null
+    // ---------- Персонаж (скин) ----------
+    const localSkinId = loadSkin()
+    const playerName = loadName()
+    let char = null // контроллер локального персонажа
     const kick = { armed: false, t: 0, playing: 0 }
 
-    const fade = (name) => {
-      if (current === name || !actions[name]) return
-      actions[name].reset().fadeIn(0.2).play()
-      if (actions[current]) actions[current].fadeOut(0.2)
-      current = name
+    // ---------- Мультиплеер ----------
+    let net = null
+    const remotes = new Map() // id -> { ctrl, tag, target, yaw, state, skin, name, lastSeen, loading }
+
+    const removeRemote = (id) => {
+      const rp = remotes.get(id)
+      if (!rp) return
+      rp.ctrl?.dispose()
+      if (rp.tag) scene.remove(rp.tag)
+      remotes.delete(id)
     }
+
+    function onNetUpsert(id, data) {
+      let rp = remotes.get(id)
+      if (!rp) {
+        rp = {
+          ctrl: null, tag: null, loading: true,
+          target: new THREE.Vector3(data.x, 0, data.z),
+          yaw: data.yaw || 0, state: data.state || 'idle',
+          skin: data.skin, name: data.name, lastSeen: performance.now(),
+        }
+        remotes.set(id, rp)
+        preloadSkin(data.skin).then(() => {
+          if (disposed || !remotes.has(id)) return
+          const ctrl = makeCharacter(data.skin)
+          ctrl.root.position.set(rp.target.x, 0, rp.target.z)
+          scene.add(ctrl.root)
+          const tag = makeNameTag(rp.name)
+          scene.add(tag)
+          rp.ctrl = ctrl; rp.tag = tag; rp.loading = false
+        }).catch(() => {})
+      } else {
+        rp.target.set(data.x, 0, data.z)
+        rp.yaw = data.yaw || 0
+        rp.state = data.state || 'idle'
+        rp.lastSeen = performance.now()
+        if (data.name !== rp.name && rp.tag) {
+          scene.remove(rp.tag); rp.tag = makeNameTag(data.name); scene.add(rp.tag); rp.name = data.name
+        }
+        if (data.skin !== rp.skin && !rp.loading) {
+          rp.skin = data.skin; rp.loading = true
+          rp.ctrl?.dispose(); rp.ctrl = null
+          preloadSkin(data.skin).then(() => {
+            if (disposed || !remotes.has(id)) return
+            const ctrl = makeCharacter(data.skin)
+            ctrl.root.position.copy(rp.target)
+            scene.add(ctrl.root)
+            rp.ctrl = ctrl; rp.loading = false
+          }).catch(() => {})
+        }
+      }
+    }
+    function onNetLeave(id) { removeRemote(id) }
 
     // ---------- Загрузка ассетов ----------
     const gltfLoader = new GLTFLoader()
-    const fbxLoader = new FBXLoader()
     const loadGLTF = (url) => new Promise((res, rej) =>
       gltfLoader.load(url, (g) => res(g), undefined, rej))
-    const loadFBX = (url) => new Promise((res, rej) =>
-      fbxLoader.load(url, (f) => res(f), undefined, rej))
 
     const modelProtos = {}
     const get = (key) => {
@@ -254,8 +290,7 @@ export default function Game({ onExit, spectator = false }) {
       try {
         // Считаем прогресс по числу ассетов
         const cityEntries = Object.entries(CITY_MODELS)
-        const charFiles = ['idle', 'walk', 'run', 'jump', 'kick']
-        const total = cityEntries.length + charFiles.length + 1 /* car */
+        const total = cityEntries.length + 2 /* скин + машина */
         let done = 0
         const bump = () => { done++; if (!disposed) setProgress(Math.round((done / total) * 100)) }
 
@@ -320,28 +355,12 @@ export default function Game({ onExit, spectator = false }) {
         soccer.position.copy(ballHome)
         scene.add(soccer)
 
-        // Персонаж + анимации (Mixamo FBX)
-        const idle = await loadFBX('/idle.fbx'); bump()
+        // Персонаж выбранного скина
+        await preloadSkin(localSkinId); bump()
         if (disposed) return
-        model = idle
-        model.scale.setScalar(0.01)
-        model.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false } })
-        model.position.copy(player.pos)
-        scene.add(model)
-        const mixer = new THREE.AnimationMixer(model)
-        mixerRef.current = mixer
-        actions.idle = mixer.clipAction(model.animations[0]); actions.idle.play(); current = 'idle'
-
-        const clips = {
-          walk: '/walk.fbx', run: '/run.fbx', jump: '/jump.fbx', kick: '/kick.fbx',
-        }
-        for (const [name, url] of Object.entries(clips)) {
-          const f = await loadFBX(url); bump()
-          if (disposed) return
-          const act = mixer.clipAction(stripRootMotion(f.animations[0]))
-          if (name === 'jump' || name === 'kick') { act.setLoop(THREE.LoopOnce); act.clampWhenFinished = true }
-          actions[name] = act
-        }
+        char = makeCharacter(localSkinId)
+        char.root.position.copy(player.pos)
+        scene.add(char.root)
 
         // Машина
         const carGltf = await loadGLTF('/car.glb'); bump()
@@ -363,6 +382,14 @@ export default function Game({ onExit, spectator = false }) {
         car.group.position.copy(car.pos)
         car.group.rotation.y = car.heading + car.modelYaw
         scene.add(car.group)
+
+        // Запуск сетевой синхронизации (кроме заставки-меню)
+        if (!spectator && !disposed) {
+          net = startNet({
+            name: playerName, skin: localSkinId,
+            onUpsert: onNetUpsert, onLeave: onNetLeave,
+          })
+        }
 
         if (!disposed) { setLoading(false); pushHud() }
       } catch (e) {
@@ -600,9 +627,9 @@ export default function Game({ onExit, spectator = false }) {
       if (kick.armed) { kick.t -= dt; if (kick.t <= 0) { kick.armed = false; applyKick() } }
 
       if (kick.playing > 0) kick.playing -= dt
-      else if (!phys.grounded) fade('jump')
-      else if (moving) fade(running ? 'run' : 'walk')
-      else fade('idle')
+      else if (!phys.grounded) char?.play('jump')
+      else if (moving) char?.play(running ? 'run' : 'walk')
+      else char?.play('idle')
 
       // коллизии пешком
       if (!inCar) {
@@ -639,9 +666,35 @@ export default function Game({ onExit, spectator = false }) {
         for (const c of coins) if (!c.taken) c.mesh.rotation.y += dt * 2
       }
 
-      if (model) { model.position.copy(player.pos); model.rotation.y = player.yaw }
-      mixerRef.current?.update(dt)
+      if (char) {
+        char.root.position.copy(player.pos)
+        char.root.rotation.y = player.yaw
+        char.update(dt)
+      }
       updateBall(dt)
+
+      // ----- Удалённые игроки -----
+      if (!spectator) {
+        const now = performance.now()
+        for (const [id, rp] of remotes) {
+          if (now - rp.lastSeen > 6000) { removeRemote(id); continue }
+          if (!rp.ctrl) continue
+          const k = Math.min(1, dt * 10)
+          rp.ctrl.root.position.lerp(rp.target, k)
+          let dy = rp.yaw - rp.ctrl.root.rotation.y
+          dy = Math.atan2(Math.sin(dy), Math.cos(dy))
+          rp.ctrl.root.rotation.y += dy * k
+          rp.ctrl.play(rp.state === 'jump' ? 'run' : (rp.state || 'idle'))
+          rp.ctrl.update(dt)
+          if (rp.tag) rp.tag.position.set(rp.ctrl.root.position.x, rp.ctrl.height + 0.4, rp.ctrl.root.position.z)
+        }
+        // отправка своей позиции (троттлинг внутри net)
+        if (net) {
+          const st = inCar ? 'run'
+            : (!phys.grounded ? 'jump' : (moving ? (running ? 'run' : 'walk') : 'idle'))
+          net.sendPose({ x: player.pos.x, z: player.pos.z, yaw: player.yaw, state: st })
+        }
+      }
 
       // солнце-тень следует за игроком
       sun.position.set(player.pos.x + 30, 60, player.pos.z + 20)
@@ -686,6 +739,8 @@ export default function Game({ onExit, spectator = false }) {
       dom.removeEventListener('touchmove', onTouchMove)
       dom.removeEventListener('touchend', onTouchEnd)
       document.exitPointerLock?.()
+      net?.stop()
+      for (const id of Array.from(remotes.keys())) removeRemote(id)
       renderer.dispose()
       if (mount.contains(renderer.domElement)) mount.removeChild(renderer.domElement)
     }

@@ -1,17 +1,20 @@
 import { useState } from 'react'
 import Game from './Game'
-import { loadName, saveName, loadSens, saveSens } from './settings.js'
+import { SKINS } from './characters.js'
+import { loadName, saveName, loadSens, saveSens, loadSkin, saveSkin } from './settings.js'
 import './App.css'
 
 export default function App() {
   const [screen, setScreen] = useState('menu')
   const [name, setName] = useState(loadName())
   const [sens, setSens] = useState(loadSens())
+  const [skin, setSkin] = useState(loadSkin())
   const [showSettings, setShowSettings] = useState(false)
 
   const enter = () => {
     saveName(name)
     saveSens(sens)
+    saveSkin(skin)
     setScreen('game')
   }
 
@@ -36,6 +39,23 @@ export default function App() {
             onChange={(e) => setName(e.target.value)}
             onBlur={() => setName(saveName(name))}
           />
+        </div>
+
+        <div className="menu-field">
+          <label>Скин персонажа</label>
+          <div className="skin-row">
+            {SKINS.map((s) => (
+              <button
+                key={s.id}
+                className={'skin-chip' + (skin === s.id ? ' active' : '')}
+                style={{ '--skin-color': s.color }}
+                onClick={() => { setSkin(s.id); saveSkin(s.id) }}
+              >
+                <span className="skin-dot" />
+                {s.name}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="menu-buttons">

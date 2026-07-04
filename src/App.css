@@ -114,6 +114,38 @@
 }
 .menu-input:focus { border-color: rgba(120, 180, 255, 0.8); }
 .menu-input::placeholder { color: rgba(255, 255, 255, 0.4); }
+.skin-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+.skin-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 99em;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: 600 14px/1 system-ui, sans-serif;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.skin-chip .skin-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--skin-color, #888);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.15);
+}
+.skin-chip.active {
+  border-color: #7ed957;
+  background: rgba(126, 217, 87, 0.18);
+}
+
 .menu-buttons {
   display: flex;
   flex-direction: column;
